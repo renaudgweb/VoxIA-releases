@@ -1,0 +1,160 @@
+# Fabrique les paquets VoxIA sur les trois systèmes, à partir du code du dépôt
+# privé renaudgweb/VoxIA (lu par la clé de déploiement SOURCE_DEPLOY_KEY).
+# Lancement :
+#  - automatique : un tag `v1.2.0` poussé sur le dépôt privé (son workflow
+#    release-github.yml lance celui-ci) → Release brouillon ici ;
+#  - à la main : Actions › Paquets › Run workflow, avec un tag (Release
+#    brouillon) ou une branche (paquets de test 0.0.0-dev, sans Release).
+# Dépôt public : les journaux et les artefacts sont visibles de tous.
+name: Paquets
+run-name: Paquets ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag vX.Y.Z (Release brouillon) ou branche (paquets de test)"
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-22.04 : glibc 2.35, le binaire tourne sur Ubuntu 22.04+ / Debian 12+.
+        # macos-15 : Apple Silicon (arm64).
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: renaudgweb/VoxIA
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          # La clé ne reste pas sur le disque : les paquets pip installés
+          # ensuite ne peuvent pas la lire.
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+            packaging/constraints.txt
+
+      - name: Version
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          if [[ "$REF" == v* ]]; then v=${REF#v}; else v=0.0.0-dev; fi
+          echo "VOXIA_VERSION=$v" >> "$GITHUB_ENV"
+
+      # Fenêtre de bureau sous Linux (Qt) : bibliothèques xcb absentes du
+      # runner, embarquées ensuite par PyInstaller ; libegl1/libgl1 viennent
+      # toujours du système (exclues par PyInstaller, Depends du .deb) et ne
+      # servent ici qu'au test de fumée.
+      - name: Bibliothèques système (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xkb1 \
+            libxkbcommon-x11-0 libegl1 libgl1
+
+      # ── Compilation (PyInstaller) + test de fumée ─────────────────────────
+      - name: Compilation et test
+        run: packaging/build.sh
+
+      # ── Packaging ─────────────────────────────────────────────────────────
+      - name: Paquets Linux (.deb, AppImage)
+        if: runner.os == 'Linux'
+        run: packaging/linux/package.sh
+
+      - name: Installateur Windows (Inno Setup)
+        if: runner.os == 'Windows'
+        run: |
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$ISCC" ] || choco install innosetup -y --no-progress
+          # MSYS_NO_PATHCONV : sinon Git Bash prend /DMyAppVersion pour un chemin.
+          MSYS_NO_PATHCONV=1 "$ISCC" /DMyAppVersion="$VOXIA_VERSION" packaging/windows/voxia.iss
+
+      - name: Image disque macOS (.dmg)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p build/dmg
+          cp -R dist/VoxIA.app build/dmg/
+          ln -s /Applications build/dmg/Applications
+          hdiutil create -volname VoxIA -srcfolder build/dmg -format ULFO \
+            "dist/VoxIA-${VOXIA_VERSION}-arm64.dmg"
+
+      # ── Signature : à ajouter ici (signtool / codesign + notarytool) ──────
+      # Voir README du dépôt privé, section « Signature du code ».
+
+      # Un nom par OS : les trois fichiers sont réunis dans la Release.
+      - name: Versions embarquées
+        run: mv dist/build-requirements.txt "dist/build-requirements-${RUNNER_OS}.txt"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voxia-${{ runner.os }}
+          path: |
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.exe
+            dist/*.dmg
+            dist/build-requirements-*.txt
+          if-no-files-found: error
+          # Dépôt public : tout compte GitHub peut télécharger les artefacts.
+          # On ne les garde que le temps du job release.
+          retention-days: 1
+          compression-level: 0  # paquets déjà compressés
+
+  # ── Distribution : Release brouillon, sur tag seulement ───────────────────
+  release:
+    needs: build
+    if: startsWith(inputs.ref, 'v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release brouillon
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.ref }}
+        run: |
+          # Jamais d'écrasement : une Release (même brouillon) existe déjà → arrêt.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::La Release $TAG existe déjà : rien n'est modifié."
+            exit 1
+          fi
+          cd dist
+          # Noms stables, sans numéro de version : les liens
+          # …/releases/latest/download/<nom> ne changent jamais.
+          # mv échoue si un paquet manque : pas de Release incomplète.
+          mv voxia_*_amd64.deb       voxia-linux-amd64.deb
+          mv VoxIA-*-x86_64.AppImage voxia-linux-amd64.AppImage
+          mv VoxIA-Setup-*.exe       voxia-windows-amd64.exe
+          mv VoxIA-*-arm64.dmg       voxia-macos-arm64.dmg
+          sha256sum -- * > SHA256SUMS.txt
+          # v1.2.0-rc1 (avec un tiret) : « pre-release », jamais « latest ».
+          pre=""
+          [[ "$TAG" == *-* ]] && pre="--prerelease"
+          # Brouillon : rien n'est visible avant que tu cliques « Publish ».
+          gh release create "$TAG" * \
+            --repo "$GITHUB_REPOSITORY" --draft $pre \
+            --title "VoxIA ${TAG#v}" --notes ""
