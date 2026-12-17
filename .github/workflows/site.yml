@@ -1,0 +1,16 @@
+# Version publiée (« Publish release ») : reconstruit renaudgajda.com, dont la fiche VoxIA
+# affiche la dernière version et ses liens de téléchargement (lus dans l'API GitHub au build).
+# Secret CLOUDFLARE_DEPLOY_HOOK : URL d'un deploy hook Cloudflare Pages (Settings > Builds > Deploy hooks).
+name: Site
+on:
+  release:
+    types: [released] # publiée, ou pré-version passée en version : jamais les brouillons ni les pré-versions
+permissions: {}
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: curl -fsS -X POST "$HOOK"
+        env:
+          HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
