@@ -1,0 +1,15 @@
+[Desktop Entry]
+# Intégration de l'AppImage au menu des applications :
+#   mkdir -p ~/Applications ~/.local/share/icons ~/.local/share/applications
+#   mv voxia-linux-amd64.AppImage ~/Applications/ && chmod +x ~/Applications/voxia-linux-amd64.AppImage
+#   cp app-icon.png ~/.local/share/icons/voxia.png
+#   cp voxia.desktop ~/.local/share/applications/
+Type=Application
+Name=VoxIA
+Comment=Transcription et comptes-rendus de réunions
+Exec=sh -c "exec \\$HOME/Applications/voxia-linux-amd64.AppImage"
+Icon=voxia
+Terminal=false
+StartupWMClass=voxia
+Categories=AudioVideo;Audio;
+Keywords=transcription;réunion;whisper;sous-titres;
