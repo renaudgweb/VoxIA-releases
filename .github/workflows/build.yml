@@ -94,8 +94,13 @@ jobs:
           mkdir -p build/dmg
           cp -R dist/VoxIA.app build/dmg/
           ln -s /Applications build/dmg/Applications
-          hdiutil create -volname VoxIA -srcfolder build/dmg -format ULFO \
-            "dist/VoxIA-${VOXIA_VERSION}-arm64.dmg"
+          # « Resource busy » aléatoire sur les machines macOS de GitHub : on réessaie.
+          for essai in 1 2 3 4 5; do
+            hdiutil create -ov -volname VoxIA -srcfolder build/dmg -format ULFO \
+              "dist/VoxIA-${VOXIA_VERSION}-arm64.dmg" && break
+            [ "$essai" = 5 ] && exit 1
+            sleep 15
+          done
 
       # ── Signature : à ajouter ici (signtool / codesign + notarytool) ──────
       # Voir README du dépôt privé, section « Signature du code ».
